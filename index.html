@@ -161,7 +161,7 @@ button:disabled{opacity:.6;cursor:default}
       <span class="ot-card-note">Lo que va a costar la obra hasta ahora</span>
     </div>
   </section>
-  <p class="ot-rate" id="cotizacion">Dólares calculados al dólar blue venta de <b data-draw="cot-venta" data-source="cotizacion" data-field="Venta" data-row="0">—</b>, cierre del <span data-draw="cot-fecha" data-source="cotizacion" data-field="Fecha" data-row="0">—</span> (<span data-draw="cot-fuente" data-source="cotizacion" data-field="Fuente" data-row="0">—</span>).</p>
+  <p class="ot-rate" id="cotizacion">Cada gasto pasado a dólares al blue venta del día en que se pagó. Las cuotas pendientes, al blue venta de hoy: <b data-draw="cot-venta" data-source="cotizacion" data-field="Venta" data-row="0">—</b>, cierre del <span data-draw="cot-fecha" data-source="cotizacion" data-field="Fecha" data-row="0">—</span> (<span data-draw="cot-fuente" data-source="cotizacion" data-field="Fuente" data-row="0">—</span>).</p>
 
   <div class="ot-grid">
     <section class="ot-card" id="por-categoria">
@@ -181,9 +181,12 @@ button:disabled{opacity:.6;cursor:default}
         <thead><tr>
           <th data-field="Fecha">Fecha</th>
           <th data-field="Concepto">Concepto</th>
+          <th data-field="Proveedor">Proveedor</th>
           <th data-field="Categoría">Categoría</th>
           <th data-field="Forma de pago">Pago</th>
           <th data-field="Monto" class="r">Monto</th>
+          <th data-field="Cotización blue" class="r">Blue</th>
+          <th data-field="Monto USD" class="r">USD</th>
         </tr></thead>
         <tbody data-draw="tabla"></tbody>
       </table>
@@ -196,17 +199,21 @@ button:disabled{opacity:.6;cursor:default}
 dash.calc('totales', {
   inputs: ['gastos', 'cuotas', 'cotizacion'],
   title: 'Totales de la obra',
-  description: 'Suma de lo gastado; cuotas pendientes = (cuotas totales - cuotas ya cargadas como gasto) x valor de la cuota; la suma de los dos; y cada uno pasado a dólares dividiendo por la cotización del dólar blue venta, redondeado.',
+  description: 'Suma de lo gastado; cuotas pendientes = (cuotas totales - cuotas ya cargadas como gasto) x valor de la cuota; la suma de los dos. En dólares: cada gasto dividido por el blue venta de su día (si un gasto no tiene, por el de hoy) y las cuotas pendientes por el blue venta de hoy, redondeado.',
   fn: (gastos, cuotas, cotizacion) => {
     const n = (v) => v == null ? 0 : typeof v === 'object' ? +(v.number ?? v.value ?? 0) || 0 : +v || 0;
     const blue = cotizacion.length ? n(cotizacion[0]['Venta']) : 0;
     const usd = (ars) => blue ? Math.round(ars / blue) : null;
     const gastado = d3.sum(gastos, (g) => n(g['Monto']));
+    // Si a algún gasto le falta la cotización de su día y tampoco hay la de hoy, no se puede dar el total en dólares.
+    const sinCot = gastos.filter((g) => g['Monto USD'] == null && n(g['Monto']));
+    const gastadoUsd = sinCot.length && !blue ? null
+      : Math.round(d3.sum(gastos, (g) => g['Monto USD'] != null ? n(g['Monto USD']) : n(g['Monto']) / blue));
     const pendiente = d3.sum(cuotas.filter((c) => c['Concepto']), (c) => {
       const pagadas = gastos.filter((g) => String(g['Concepto'] ?? '').startsWith(c['Concepto'])).length;
       return Math.max(0, n(c['Total cuotas']) - pagadas) * n(c['Valor cuota']);
     });
-    return [{gastado: Math.round(gastado * 100) / 100, pendiente: Math.round(pendiente * 100) / 100, comprometido: Math.round((gastado + pendiente) * 100) / 100, gastado_usd: usd(gastado), pendiente_usd: usd(pendiente), comprometido_usd: usd(gastado + pendiente)}];
+    return [{gastado: Math.round(gastado * 100) / 100, pendiente: Math.round(pendiente * 100) / 100, comprometido: Math.round((gastado + pendiente) * 100) / 100, gastado_usd: gastadoUsd, pendiente_usd: usd(pendiente), comprometido_usd: gastadoUsd == null || !blue ? null : gastadoUsd + usd(pendiente)}];
   }
 });
 
@@ -236,6 +243,8 @@ dash.calc('por_pago', {
 
 window.otMoney = new Intl.NumberFormat('es-AR', {style: 'currency', currency: 'ARS', currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2});
 window.otUsd = new Intl.NumberFormat('es-AR', {style: 'currency', currency: 'USD', currencyDisplay: 'code', maximumFractionDigits: 0});
+window.otUsdCent = new Intl.NumberFormat('es-AR', {style: 'currency', currency: 'USD', currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2});
+window.otBlue = new Intl.NumberFormat('es-AR', {maximumFractionDigits: 2});
 window.otPct = new Intl.NumberFormat('es-AR', {style: 'percent', maximumFractionDigits: 1});
 
 const otKpi = (name, field) => dash.draw(name, (el) => {
@@ -336,7 +345,7 @@ dash.draw('pagos', (el) => {
 dash.draw('tabla', (tb) => {
   const g = dash.data('gastos');
   tb.replaceChildren();
-  const msg = (t) => { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 5; td.className = 'ot-msg'; td.textContent = t; tr.append(td); tb.append(tr); };
+  const msg = (t) => { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 8; td.className = 'ot-msg'; td.textContent = t; tr.append(td); tb.append(tr); };
   if (g.status === 'error') return msg('No se pudo leer la planilla de gastos.');
   if (g.status !== 'ok') return;
   const n = (v) => v == null ? 0 : typeof v === 'object' ? +(v.number ?? v.value ?? 0) || 0 : +v || 0;
@@ -349,8 +358,10 @@ dash.draw('tabla', (tb) => {
   if (!rows.length) return msg('Todavía no hay gastos cargados.');
   rows.forEach((r) => {
     const tr = document.createElement('tr');
-    const cells = [fechaTxt(r['Fecha']), r['Concepto'] ?? '', r['Categoría'] ?? '', r['Forma de pago'] ?? '', window.otMoney.format(n(r['Monto']))];
-    cells.forEach((t, i) => { const td = document.createElement('td'); td.textContent = t; if (i === 4) td.className = 'r'; if (i === 0) td.style.whiteSpace = 'nowrap'; tr.append(td); });
+    const cot = r['Cotización blue'] != null ? window.otBlue.format(n(r['Cotización blue'])) : '—';
+    const usd = r['Monto USD'] != null ? window.otUsdCent.format(n(r['Monto USD'])) : '—';
+    const cells = [fechaTxt(r['Fecha']), r['Concepto'] ?? '', r['Proveedor'] || '—', r['Categoría'] ?? '', r['Forma de pago'] ?? '', window.otMoney.format(n(r['Monto'])), cot, usd];
+    cells.forEach((t, i) => { const td = document.createElement('td'); td.textContent = t; if (i >= 5) td.className = 'r'; if (i === 0) td.style.whiteSpace = 'nowrap'; tr.append(td); });
     tb.append(tr);
   });
 });
@@ -499,6 +510,7 @@ dash.draw('tabla', (tb) => {
     dash.poner("gastos", gastos.map((g) => ({
       id: g.id, "Categoría": g.categoria, "Concepto": g.concepto, "Fecha": g.fecha,
       "Forma de pago": g.forma_pago, "Monto": g.monto, "Notas": g.notas, "Proveedor": g.proveedor,
+      "Cotización blue": g.cotizacion_blue, "Monto USD": g.monto_usd,
     })));
     dash.poner("cuotas", rc.datos.map((c) => ({
       id: c.id, "Concepto": c.concepto, "Valor cuota": c.valor_cuota, "Total cuotas": c.total_cuotas,
